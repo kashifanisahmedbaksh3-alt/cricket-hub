@@ -175,6 +175,12 @@ export default async function Home() {
           <DashboardLink href="/players" icon="👥" title="Players" />
           <DashboardLink href="/sessions" icon="📅" title="Sessions" />
           <DashboardLink href="/payments" icon="💰" title="Payments" />
+<DashboardLink
+  href="/payment-status"
+  icon="✅"
+  title="Payment Status"
+  subtitle="Sunday player payment confirmations"
+/>
 
           <DashboardLink
             href={
