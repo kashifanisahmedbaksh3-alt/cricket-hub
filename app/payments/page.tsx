@@ -1,631 +1,609 @@
+
 "use client";
 
-
-
 import Link from "next/link";
-
-import { useEffect, useMemo, useState } from "react";
-
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "../../lib/supabase";
 
+const ADMIN_EMAIL = "kashifanisahmedbaksh3@gmail.com";
 
+type Method = "cash" | "gpay";
+type Status = "Paid" | "Partial" | "Pending";
 
-type PaymentMethod = "cash" | "gpay" | null;
+type PublicRow = {
+  session_id: string;
+  session_date: string;
+  session_name: string;
+  turf_name: string | null;
+  player_name: string | null;
+  player_id: string | null;
+  payment_status: Status | null;
+};
 
+type PaymentRow = {
+  id: string;
+  player_id: string;
+  amount_paid: number | null;
+  payment_method: Method | null;
+  players: { name: string } | null;
+};
 
+type Session = {
+  id: string;
+  session_date: string;
+  custom_share_amount: number | null;
+  booking_amount: number | null;
+  session_players: PaymentRow[];
+};
+
+const money = (n: number) =>
+  `₹${n.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 
 export default function PaymentsPage() {
-
-  const [sessions, setSessions] = useState<any[]>([]);
-
-  const [selectedSessionId, setSelectedSessionId] = useState("");
-
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [ready, setReady] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [publicRows, setPublicRows] = useState<PublicRow[]>([]);
+  const [adminSessions, setAdminSessions] = useState<Session[]>([]);
+  const [sessionId, setSessionId] = useState("");
+  const [shareDraft, setShareDraft] = useState("");
+  const [drafts, setDrafts] = useState<
+    Record<string, { amount: string; method: Method }>
+  >({});
+  const [saving, setSaving] = useState("");
+  const [filter, setFilter] = useState("All");
 
-
-
-  async function loadSessions() {
-
+  const load = useCallback(async (admin: boolean) => {
     setLoading(true);
+    setError("");
 
+    const { data, error: publicError } = await supabase.rpc(
+      "cricket_public_payment_status"
+    );
 
-
-    const { data, error } = await supabase
-
-      .from("sessions")
-
-      .select(`
-
-        *,
-
-        turfs (*),
-        session_expenses (id, amount),
-
-        session_players (
-
-          *,
-
-          players (*)
-
-        )
-
-      `)
-
-      .order("session_date", { ascending: false });
-
-
-
-    if (error) {
-
-      alert(error.message);
-
+    if (publicError) {
+      setError(publicError.message);
       setLoading(false);
-
       return;
-
     }
 
+    const rows = (data || []) as PublicRow[];
+    setPublicRows(rows);
 
+    const linkedId =
+      new URLSearchParams(window.location.search).get("session") || "";
 
-    setSessions(data || []);
+    setSessionId((previous) => {
+      const wanted = linkedId || previous;
+      return rows.some((r) => r.session_id === wanted)
+        ? wanted
+        : rows[0]?.session_id || "";
+    });
 
+    if (admin) {
+      const { data: adminData, error: adminError } = await supabase
+        .from("sessions")
+        .select(`
+          id,
+          session_date,
+          custom_share_amount,
+          booking_amount,
+          session_players(
+            id,
+            player_id,
+            amount_paid,
+            payment_method,
+            players(name)
+          )
+        `)
+        .order("session_date", { ascending: false });
 
-
-    if (data && data.length > 0 && !selectedSessionId) {
-
-      setSelectedSessionId(data[0].id);
-
+      if (adminError) {
+        setError(adminError.message);
+      } else {
+        setAdminSessions((adminData || []) as unknown as Session[]);
+      }
+    } else {
+      setAdminSessions([]);
     }
-
-
 
     setLoading(false);
-
-  }
-
-
-
-  useEffect(() => {
-
-    loadSessions();
-
   }, []);
 
+  useEffect(() => {
+    let active = true;
 
+    async function initialize() {
+      const { data } = await supabase.auth.getUser();
+      if (!active) return;
 
-  const selectedSession = sessions.find(
+      const admin =
+        data.user?.email?.toLowerCase() === ADMIN_EMAIL;
 
-    (session) => session.id === selectedSessionId
+      setIsAdmin(admin);
+      setReady(true);
+      await load(admin);
+    }
 
+    initialize();
+
+    const { data: authListener } =
+      supabase.auth.onAuthStateChange((_event, session) => {
+        const admin =
+          session?.user?.email?.toLowerCase() === ADMIN_EMAIL;
+        setIsAdmin(admin);
+        setReady(true);
+        void load(admin);
+      });
+
+    return () => {
+      active = false;
+      authListener.subscription.unsubscribe();
+    };
+  }, [load]);
+
+  const sessionOptions = useMemo(() => {
+    const map = new Map<string, PublicRow>();
+    for (const row of publicRows) {
+      if (!map.has(row.session_id)) {
+        map.set(row.session_id, row);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      b.session_date.localeCompare(a.session_date)
+    );
+  }, [publicRows]);
+
+  const selected = sessionOptions.find(
+    (s) => s.session_id === sessionId
   );
 
+  const adminSession = adminSessions.find((s) => s.id === sessionId);
+  const share = Number(adminSession?.custom_share_amount || 0);
 
-
-  const summary = useMemo(() => {
-
-    if (!selectedSession) {
-
-      return {
-
-        booking: 0,
-
-        additionalExpenses: 0,
-
-        totalCost: 0,
-
-        players: 0,
-
-        share: 0,
-
-        collected: 0,
-
-        pending: 0,
-
-        cash: 0,
-
-        gpay: 0,
-
-      };
-
-    }
-
-
-
-    const rows = selectedSession.session_players || [];
-
-    const booking = Number(selectedSession.booking_amount || 0);
-    const additionalExpenses = (selectedSession.session_expenses || []).reduce(
-      (sum: number, expense: { amount: number | null }) =>
-        sum + Number(expense.amount || 0),
-      0
+  useEffect(() => {
+    setShareDraft(
+      adminSession?.custom_share_amount == null
+        ? ""
+        : String(adminSession.custom_share_amount)
     );
-    const players = rows.length;
-    const ended = selectedSession.session_status === "ended";
-    const totalCost = ended
-      ? Number(selectedSession.final_total_amount ?? booking + additionalExpenses)
-      : booking + additionalExpenses;
-    const share = ended
-      ? Number(selectedSession.final_amount_per_player ?? (players > 0 ? totalCost / players : 0))
-      : players > 0 ? totalCost / players : 0;
+  }, [adminSession?.custom_share_amount, sessionId]);
 
-    const collected = rows.reduce(
-
-      (sum: number, row: any) => sum + Number(row.amount_paid || 0),
-
-      0
-
+  const playerRows = publicRows
+    .filter((r) => r.session_id === sessionId && r.player_id)
+    .sort((a, b) =>
+      (a.player_name || "").localeCompare(b.player_name || "")
     );
 
+  const counts = {
+    paid: playerRows.filter((r) => r.payment_status === "Paid").length,
+    partial: playerRows.filter((r) => r.payment_status === "Partial").length,
+    pending: playerRows.filter((r) => r.payment_status === "Pending").length,
+  };
 
+  const collected = (adminSession?.session_players || []).reduce(
+    (sum, r) => sum + Number(r.amount_paid || 0),
+    0
+  );
 
-    const cash = rows
+  const cash = (adminSession?.session_players || [])
+    .filter((r) => r.payment_method === "cash")
+    .reduce((sum, r) => sum + Number(r.amount_paid || 0), 0);
 
-      .filter((row: any) => row.payment_method === "cash")
+  const gpay = (adminSession?.session_players || [])
+    .filter((r) => r.payment_method === "gpay")
+    .reduce((sum, r) => sum + Number(r.amount_paid || 0), 0);
 
-      .reduce((sum: number, row: any) => sum + Number(row.amount_paid || 0), 0);
+  const pendingAmount = (adminSession?.session_players || []).reduce(
+    (sum, r) => sum + Math.max(0, share - Number(r.amount_paid || 0)),
+    0
+  );
 
+  async function refresh() {
+    await load(isAdmin);
+  }
 
+  async function saveShare() {
+    if (!isAdmin || !sessionId) return;
 
-    const gpay = rows
-
-      .filter((row: any) => row.payment_method === "gpay")
-
-      .reduce((sum: number, row: any) => sum + Number(row.amount_paid || 0), 0);
-
-
-
-    return {
-
-      booking,
-
-      additionalExpenses,
-
-      totalCost,
-
-      players,
-
-      share,
-
-      collected,
-
-      pending: Math.max(totalCost - collected, 0),
-
-      cash,
-
-      gpay,
-
-    };
-
-  }, [selectedSession]);
-
-
-
-  async function markPayment(
-
-    rowId: string,
-
-    amount: number,
-
-    method: PaymentMethod
-
-  ) {
-
-    const { error } = await supabase
-
-      .from("session_players")
-
-      .update({
-
-        amount_paid: amount,
-
-        payment_method: method,
-
-      })
-
-      .eq("id", rowId);
-
-
-
-    if (error) {
-
-      alert(error.message);
-
+    const value = Number(shareDraft);
+    if (
+      !shareDraft.trim() ||
+      !Number.isFinite(value) ||
+      value <= 0 ||
+      Math.round(value * 100) !== value * 100
+    ) {
+      setError("Enter a valid amount greater than zero.");
       return;
-
     }
 
+    setSaving("share");
+    setError("");
 
-
-    await loadSessions();
-
-  }
-
-
-
-  function handleDateChange(dateValue: string) {
-
-    const matchingSession = sessions.find(
-
-      (session) => session.session_date === dateValue
-
+    const { error: e } = await supabase.rpc(
+      "cricket_admin_set_share",
+      {
+        p_session_id: sessionId,
+        p_amount: value,
+      }
     );
 
+    if (e) setError(e.message);
+    else await refresh();
 
+    setSaving("");
+  }
 
-    if (matchingSession) {
+  function updateDraft(
+    id: string,
+    field: "amount" | "method",
+    value: string
+  ) {
+    setDrafts((previous) => ({
+      ...previous,
+      [id]: {
+        amount: previous[id]?.amount ?? "",
+        method: previous[id]?.method ?? "gpay",
+        [field]: value,
+      },
+    }));
+  }
 
-      setSelectedSessionId(matchingSession.id);
+  async function savePayment(id: string, reset = false) {
+    if (!isAdmin || !sessionId) return;
 
+    const draft = drafts[id];
+    const amount = reset ? 0 : Number(draft?.amount);
+    const method = reset ? null : draft?.method || "gpay";
+
+    if (
+      !reset &&
+      (!draft?.amount?.trim() ||
+        !Number.isFinite(amount) ||
+        amount <= 0)
+    ) {
+      setError("Enter a valid payment amount.");
+      return;
+    }
+
+    const existing = adminSession?.session_players.find(
+      (r) => r.id === id
+    );
+
+    if (
+      Number(existing?.amount_paid || 0) > 0 &&
+      !window.confirm("Replace this player's recorded payment?")
+    ) {
+      return;
+    }
+
+    setSaving(id);
+    setError("");
+
+    const { error: e } = await supabase.rpc(
+      "cricket_admin_set_payment",
+      {
+        p_session_player_id: id,
+        p_session_id: sessionId,
+        p_amount: amount,
+        p_method: method,
+      }
+    );
+
+    if (e) {
+      setError(e.message);
     } else {
-
-      setSelectedSessionId("");
-
+      setDrafts((previous) => {
+        const next = { ...previous };
+        delete next[id];
+        return next;
+      });
+      await refresh();
     }
 
+    setSaving("");
   }
 
+  async function shareLink() {
+    if (!sessionId) return;
 
+    const url = new URL(window.location.href);
+    url.searchParams.set("session", sessionId);
 
-  if (loading) {
+    try {
+      await navigator.clipboard.writeText(url.toString());
+      alert("Payment status link copied!");
+    } catch {
+      window.prompt("Copy this payment link:", url.toString());
+    }
+  }
 
+  function chooseSession(id: string) {
+    setSessionId(id);
+    setFilter("All");
+    setDrafts({});
+
+    const url = new URL(window.location.href);
+    url.searchParams.set("session", id);
+    window.history.replaceState({}, "", url.toString());
+  }
+
+  if (!ready || loading) {
     return (
-
-      <main className="min-h-screen bg-slate-950 p-6 text-white">
-
-        Loading payments...
-
+      <main className="min-h-screen bg-slate-950 p-8 text-white">
+        Loading Sunday payments...
       </main>
-
     );
-
   }
-
-
 
   return (
-
-    <main className="min-h-screen bg-slate-950 p-6 text-white">
-
-      <div className="mx-auto max-w-6xl">
-
+    <main className="min-h-screen bg-slate-950 p-4 text-white sm:p-6">
+      <div className="mx-auto max-w-5xl space-y-6">
         <Link href="/" className="text-sm text-slate-400">
-
           ← Back to Dashboard
-
         </Link>
 
-
-
-        <h1 className="mt-4 text-4xl font-bold">💰 Payments</h1>
-
-        <p className="mt-2 text-slate-300">
-
-          Select a cricket date and update payments for that day.
-
-        </p>
-
-
-
-        <section className="mt-8 rounded-3xl bg-slate-900 p-6">
-
-          <h2 className="text-2xl font-bold">🗓️ Select Match Date</h2>
-
-
-
-          <div className="mt-4 grid gap-4 md:grid-cols-2">
-
-            <input
-
-              type="date"
-
-              value={selectedSession?.session_date || ""}
-
-              onChange={(e) => handleDateChange(e.target.value)}
-
-              className="rounded-xl border border-slate-700 bg-slate-800 p-3"
-
-            />
-
-
-
-            <select
-
-              value={selectedSessionId}
-
-              onChange={(e) => setSelectedSessionId(e.target.value)}
-
-              className="rounded-xl border border-slate-700 bg-slate-800 p-3"
-
-            >
-
-              <option value="">Select session</option>
-
-              {sessions.map((session) => (
-
-                <option key={session.id} value={session.id}>
-
-                  {new Date(session.session_date).toLocaleDateString("en-IN", {
-
-                    weekday: "long",
-
-                    day: "numeric",
-
-                    month: "long",
-
-                    year: "numeric",
-
-                  })}{" "}
-
-                  - {session.session_name} - {session.turfs?.name}
-
-                </option>
-
-              ))}
-
-            </select>
-
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-3xl font-bold">
+              🏏 Sunday Payment Tracker
+            </h1>
+            <p className="mt-1 text-sm text-slate-400">
+              {isAdmin ? "Admin payment management" : "Player payment status"}
+            </p>
           </div>
+          <button
+            onClick={refresh}
+            className="rounded-lg border border-slate-700 px-4 py-2 text-sm"
+          >
+            Refresh
+          </button>
+        </div>
 
+        {error && (
+          <div className="rounded-xl border border-red-500 p-3 text-red-300">
+            {error}
+          </div>
+        )}
+
+        <section className="rounded-2xl bg-slate-900 p-5">
+          <label className="mb-2 block font-medium">
+            Select Sunday Session
+          </label>
+
+          <select
+            value={sessionId}
+            onChange={(e) => chooseSession(e.target.value)}
+            className="w-full rounded-lg border border-slate-700 bg-slate-800 p-3"
+          >
+            {sessionOptions.map((s) => (
+              <option key={s.session_id} value={s.session_id}>
+                {s.session_date} — {s.session_name}
+              </option>
+            ))}
+          </select>
+
+          {selected && (
+            <p className="mt-3 text-sm text-slate-400">
+              📍 {selected.turf_name || "Cricket Turf"}
+            </p>
+          )}
+
+          <button
+            onClick={shareLink}
+            disabled={!sessionId}
+            className="mt-4 rounded-lg bg-green-600 px-4 py-2 font-semibold disabled:opacity-50"
+          >
+            🔗 Copy WhatsApp Payment Link
+          </button>
         </section>
 
+        {isAdmin && adminSession && (
+          <section className="space-y-4 rounded-2xl bg-slate-900 p-5">
+            <h2 className="text-xl font-bold">Admin Payment Settings</h2>
 
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="text-sm">
+                Contribution per player (₹)
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={shareDraft}
+                  onChange={(e) => setShareDraft(e.target.value)}
+                  className="mt-2 block w-40 rounded-lg bg-slate-800 p-3"
+                />
+              </label>
 
-        {!selectedSession && (
+              <button
+                onClick={saveShare}
+                disabled={saving !== ""}
+                className="rounded-lg bg-green-600 px-5 py-3 font-semibold disabled:opacity-50"
+              >
+                Save Amount
+              </button>
+            </div>
 
-          <section className="mt-8 rounded-3xl bg-slate-900 p-6">
-
-            <p className="text-slate-400">
-
-              No cricket session found for selected date.
-
-            </p>
-
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              {[
+                ["Each Pays", money(share)],
+                ["Collected", money(collected)],
+                ["Cash", money(cash)],
+                ["GPay", money(gpay)],
+                ["Outstanding", money(pendingAmount)],
+              ].map(([label, value]) => (
+                <div key={label} className="rounded-xl bg-slate-800 p-3">
+                  <p className="text-xs text-slate-400">{label}</p>
+                  <p className="mt-2 text-lg font-bold">{value}</p>
+                </div>
+              ))}
+            </div>
           </section>
-
         )}
 
+        <section className="space-y-4 rounded-2xl bg-slate-900 p-5">
+          <h2 className="text-xl font-bold">Players Who Attended</h2>
 
-
-        {selectedSession && (
-
-          <>
-
-            <section className="mt-8 rounded-3xl bg-slate-900 p-6">
-
-              <p className="text-sm text-slate-400">Selected Session</p>
-
-              <h2 className="mt-2 text-3xl font-bold">
-
-                {selectedSession.session_name}
-
-              </h2>
-
-              <p className="mt-1 text-slate-300">
-
-                📅 {selectedSession.session_date} • 📍{" "}
-
-                {selectedSession.turfs?.name}
-
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="rounded-xl bg-green-950 p-3">
+              <p className="text-2xl font-bold text-green-300">
+                {counts.paid}
               </p>
-
-
-
-              <div className="mt-6 grid gap-4 md:grid-cols-4">
-
-                <Card label="Total Cost" value={`₹${summary.totalCost.toFixed(2)}`} />
-
-                <Card label="Players" value={String(summary.players)} />
-
-                <Card label="Each Pays" value={`₹${summary.share.toFixed(2)}`} />
-
-                <Card label="Pending" value={`₹${summary.pending.toFixed(2)}`} />
-
-              </div>
-
-
-
-                <p className="mt-3 text-sm text-slate-400">Booking ₹{summary.booking.toFixed(2)} + Other Expenses ₹{summary.additionalExpenses.toFixed(2)}</p>
-
-              <div className="mt-4 grid gap-4 md:grid-cols-3">
-
-                <Card label="Collected" value={`₹${summary.collected.toFixed(2)}`} />
-
-                <Card label="Cash" value={`₹${summary.cash.toFixed(2)}`} />
-
-                <Card label="GPay" value={`₹${summary.gpay.toFixed(2)}`} />
-
-              </div>
-
-            </section>
-
-
-
-            <section className="mt-8 rounded-3xl bg-slate-900 p-6">
-
-              <h2 className="text-2xl font-bold">Player Payments</h2>
-
-
-
-              <div className="mt-5 overflow-x-auto">
-
-                <table className="w-full text-left text-sm">
-
-                  <thead>
-
-                    <tr className="border-b border-slate-700 text-slate-300">
-
-                      <th className="py-3">Player</th>
-
-                      <th className="py-3">Share</th>
-
-                      <th className="py-3">Paid</th>
-
-                      <th className="py-3">Due</th>
-
-                      <th className="py-3">Method</th>
-
-                      <th className="py-3">Status</th>
-
-                      <th className="py-3">Actions</th>
-
-                    </tr>
-
-                  </thead>
-
-
-
-                  <tbody>
-
-                    {selectedSession.session_players?.map((row: any) => {
-
-                      const paid = Number(row.amount_paid || 0);
-
-                      const due = Math.max(summary.share - paid, 0);
-
-                      const isPaid = paid >= summary.share;
-
-
-
-                      return (
-
-                        <tr key={row.id} className="border-b border-slate-800">
-
-                          <td className="py-3 font-medium">
-
-                            {row.players?.name}
-
-                          </td>
-
-                          <td className="py-3">₹{summary.share.toFixed(2)}</td>
-
-                          <td className="py-3">₹{paid.toFixed(2)}</td>
-
-                          <td className="py-3">₹{due.toFixed(2)}</td>
-
-                          <td className="py-3">{row.payment_method || "-"}</td>
-
-                          <td className="py-3">
-
-                            {isPaid ? (
-
-                              <span className="rounded-full bg-green-500/20 px-3 py-1 text-green-300">
-
-                                Paid
-
-                              </span>
-
-                            ) : paid > 0 ? (
-
-                              <span className="rounded-full bg-yellow-500/20 px-3 py-1 text-yellow-300">
-
-                                Partial
-
-                              </span>
-
-                            ) : (
-
-                              <span className="rounded-full bg-red-500/20 px-3 py-1 text-red-300">
-
-                                Pending
-
-                              </span>
-
-                            )}
-
-                          </td>
-
-                          <td className="flex flex-wrap gap-2 py-3">
-
-                            <button
-
-                              onClick={() =>
-
-                                markPayment(row.id, summary.share, "cash")
-
+              <p className="text-xs">Paid</p>
+            </div>
+            <div className="rounded-xl bg-amber-950 p-3">
+              <p className="text-2xl font-bold text-amber-300">
+                {counts.partial}
+              </p>
+              <p className="text-xs">Partial</p>
+            </div>
+            <div className="rounded-xl bg-red-950 p-3">
+              <p className="text-2xl font-bold text-red-300">
+                {counts.pending}
+              </p>
+              <p className="text-xs">Pending</p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {["All", "Paid", "Partial", "Pending"].map((value) => (
+              <button
+                key={value}
+                onClick={() => setFilter(value)}
+                className={`rounded-lg px-4 py-2 text-sm ${
+                  filter === value
+                    ? "bg-cyan-600 text-white"
+                    : "bg-slate-800 text-slate-300"
+                }`}
+              >
+                {value}
+              </button>
+            ))}
+          </div>
+
+          <div className="space-y-3">
+            {playerRows
+              .filter(
+                (r) =>
+                  filter === "All" || r.payment_status === filter
+              )
+              .map((r) => {
+                const adminRow = adminSession?.session_players.find(
+                  (p) => p.player_id === r.player_id
+                );
+
+                const status = r.payment_status || "Pending";
+                const paid = Number(adminRow?.amount_paid || 0);
+
+                return (
+                  <div
+                    key={`${r.session_id}-${r.player_id}`}
+                    className="rounded-xl border border-slate-700 bg-slate-800 p-4"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="font-semibold">
+                        {r.player_name || "Player"}
+                      </span>
+
+                      <span
+                        className={`rounded-full px-3 py-1 text-xs font-bold ${
+                          status === "Paid"
+                            ? "bg-green-950 text-green-300"
+                            : status === "Partial"
+                              ? "bg-amber-950 text-amber-300"
+                              : "bg-red-950 text-red-300"
+                        }`}
+                      >
+                        {status === "Paid"
+                          ? "✅ Paid"
+                          : status === "Partial"
+                            ? "🟡 Partial"
+                            : "🔴 Pending"}
+                      </span>
+                    </div>
+
+                    {isAdmin && adminRow && (
+                      <div className="mt-4 space-y-3 border-t border-slate-700 pt-3">
+                        <p className="text-sm text-slate-400">
+                          Received: {money(paid)} · Due:{" "}
+                          {money(Math.max(share - paid, 0))}
+                          {adminRow.payment_method
+                            ? ` · ${adminRow.payment_method.toUpperCase()}`
+                            : ""}
+                        </p>
+
+                        <div className="flex flex-wrap items-end gap-2">
+                          <label className="text-xs">
+                            Amount received
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              placeholder="100"
+                              value={drafts[adminRow.id]?.amount ?? ""}
+                              onChange={(e) =>
+                                updateDraft(
+                                  adminRow.id,
+                                  "amount",
+                                  e.target.value
+                                )
                               }
+                              className="mt-1 block w-32 rounded-lg bg-slate-900 p-3"
+                            />
+                          </label>
 
-                              className="rounded-lg bg-blue-500 px-3 py-1 text-xs font-semibold text-white"
-
-                            >
-
-                              Paid Cash
-
-                            </button>
-
-
-
-                            <button
-
-                              onClick={() =>
-
-                                markPayment(row.id, summary.share, "gpay")
-
+                          <label className="text-xs">
+                            Received through
+                            <select
+                              value={drafts[adminRow.id]?.method ?? "gpay"}
+                              onChange={(e) =>
+                                updateDraft(
+                                  adminRow.id,
+                                  "method",
+                                  e.target.value
+                                )
                               }
-
-                              className="rounded-lg bg-green-500 px-3 py-1 text-xs font-semibold text-slate-950"
-
+                              className="mt-1 block rounded-lg bg-slate-900 p-3"
                             >
+                              <option value="gpay">GPay</option>
+                              <option value="cash">Cash</option>
+                            </select>
+                          </label>
 
-                              Paid GPay
+                          <button
+                            disabled={saving !== "" || share <= 0}
+                            onClick={() => savePayment(adminRow.id)}
+                            className="rounded-lg bg-green-600 px-4 py-3 text-sm font-bold disabled:opacity-50"
+                          >
+                            Save Payment
+                          </button>
 
-                            </button>
+                          <button
+                            disabled={saving !== ""}
+                            onClick={() => savePayment(adminRow.id, true)}
+                            className="rounded-lg border border-red-500 px-4 py-3 text-sm text-red-300 disabled:opacity-50"
+                          >
+                            Reset
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
 
-
-
-                            <button
-
-                              onClick={() => markPayment(row.id, 0, null)}
-
-                              className="rounded-lg border border-red-400 px-3 py-1 text-xs text-red-300"
-
-                            >
-
-                              Pending
-
-                            </button>
-
-                          </td>
-
-                        </tr>
-
-                      );
-
-                    })}
-
-                  </tbody>
-
-                </table>
-
-              </div>
-
-            </section>
-
-          </>
-
-        )}
-
+            {playerRows.length === 0 && (
+              <p className="text-slate-400">
+                No players found for this Sunday session.
+              </p>
+            )}
+          </div>
+        </section>
       </div>
-
     </main>
-
   );
-
-}
-
-
-
-function Card({ label, value }: { label: string; value: string }) {
-
-  return (
-
-    <div className="rounded-2xl bg-slate-800 p-4">
-
-      <p className="text-sm text-slate-400">{label}</p>
-
-      <p className="mt-2 text-2xl font-bold">{value}</p>
-
-    </div>
-
-  );
-
 }
